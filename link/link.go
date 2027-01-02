@@ -1810,7 +1810,7 @@ func (l *Link) decode(room []Event, wire []byte, now time.Time, in bool) ([]Even
 	if err != nil {
 		return nil, pk, err
 	}
-	if in && frame.TypeOf(pl) != frame.TypeStream {
+	if t := frame.TypeOf(pl); in && t != frame.TypeStream && t != frame.TypeSource && t != frame.TypeRepair {
 		pl = append([]byte(nil), pl...) // what is made of any other frame may be kept
 	}
 	return l.opened(room, pl, opened, wire, now)
