@@ -1447,7 +1447,7 @@ func (c *Conn) setTry(set *recvSet, now time.Time) {
 	rebuilt := make([][]byte, 0, missing)
 	ok := fec.Rebuild(halves, reps, set.e, func(i int, piece []byte) { // a packet's come one behind the other
 		if i%cut == 0 {
-			rebuilt = append(rebuilt, make([]byte, 0, cut*len(piece)))
+			rebuilt = append(rebuilt, c.spare.get(cut*len(piece)))
 		}
 		b := &rebuilt[len(rebuilt)-1]
 		*b = append(*b, piece...)
@@ -1459,6 +1459,7 @@ func (c *Conn) setTry(set *recvSet, now time.Time) {
 	c.setWhole(set)
 	for _, b := range rebuilt {
 		c.onRebuilt(b, now)
+		c.spare.put(b)
 	}
 }
 

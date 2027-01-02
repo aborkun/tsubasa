@@ -1372,7 +1372,10 @@ func (c *Conn) onRebuilt(b []byte, now time.Time) {
 		return
 	}
 	c.rebuilt++
+	was := c.inHand
+	c.inHand = 0
 	c.onFrames(slices.DeleteFunc(frames, func(f frame) bool { return f.typ == fRepair }), now) // what rode with it is stale
+	c.inHand = was
 }
 
 // onFrames acts on a packet's frames.

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/AFK-in-RL/tsubasa/internal/cc"
+	"github.com/AFK-in-RL/tsubasa/internal/fec"
 )
 
 // simLink is one direction of an emulated path: a rate it serialises packets
@@ -607,4 +608,58 @@ func TestAStreamInTheRowOfOneThatIsOver(t *testing.T) {
 	if !slices.Equal(c.all, []*Stream{stays, comes}) || len(c.streams) != 2 {
 		t.Fatalf("%d streams in the row and %d in the map, want the two that are open", len(c.all), len(c.streams))
 	}
+}
+
+// Rebuilt packets reuse c.spare without borrowing the carrier packet's buffer,
+// while trailing segments in the carrier still borrow it.
+func TestRebuiltByARepairThatRides(t *testing.T) {
+	c := newConn(Config{Send: func(uint8, []byte, bool) error { return nil }})
+	now, warm := time.Now(), make([]byte, 0, 2048)
+	c.spare.put(warm)
+	readExact := func(s *Stream, want []byte) {
+		t.Helper()
+		if s.readQ.len() != len(want) {
+			t.Fatalf("stream %d queued %d bytes, want %d", s.id, s.readQ.len(), len(want))
+		}
+		got := make([]byte, len(want))
+		if _, err := io.ReadFull(s, got); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("stream %d read %#x... (%v), want %#x", s.id, got[len(got)-1], err, want[len(want)-1])
+		}
+	}
+
+	want := bytes.Repeat([]byte{0x42}, wholeBuffer)
+	lost := appendMember(append(appendStreamHeader([]byte{1, 1}, 1, 1, wholeBuffer, false), want...), 0, true, 0)
+	blk := fec.NewBlock([][]byte{lost})
+	defer blk.Release()
+	_, coded := blk.Repair(0)
+	p := appendRepair(append(reportPart(nil, nil), 2, 2), 1, 0, 1, true, true, 0, coded)
+	p = append(appendStreamHeader(p, 3, 1, wholeBuffer, false), bytes.Repeat([]byte{0x33}, wholeBuffer)...)
+	s1, s3 := c.peerStream(1), c.peerStream(3)
+	if !c.onPacketOn(0, appendMember(p, 0, false, 0), now) || c.rebuilt != 1 {
+		t.Fatal("carrier packet was not kept, or nothing was rebuilt")
+	}
+	if sl := c.store.slot(2); sl == nil || sl.lent == nil || len(s3.segs) != 1 || s3.segs[0].of != sl.lent {
+		t.Fatal("carrier trailing segment did not borrow carrier buffer")
+	}
+	if len(c.spare.b) != 1 || &c.spare.b[0][:1][0] != &warm[:1][0] || len(c.spare.b[0]) != len(lost) {
+		t.Fatalf("spare after uncut rebuild: len=%d, want warmed buffer returned", len(c.spare.b))
+	}
+	clear(c.spare.b[0][:cap(c.spare.b[0])])
+	c.onFrames([]frame{{typ: fStream, id: 1, data: []byte{0}}}, now)
+	readExact(s1, append([]byte{0}, want...))
+
+	// Odd-length half-packet rebuild (cut=2) also reuses and returns the pooled buffer.
+	want2 := bytes.Repeat([]byte{0x55}, 101)
+	lost2 := append(appendStreamHeader([]byte{10, 1}, 5, 0, uint64(len(want2)), false), want2...)
+	h := (len(lost2) + 1) / 2
+	blk2 := fec.NewBlock([][]byte{lost2[:h], lost2[h:]})
+	defer blk2.Release()
+	r := blk2.Repairs(0, 2)
+	nSpare, top := len(c.spare.b), c.spare.b[len(c.spare.b)-1]
+	c.setTry(&recvSet{first: 10, k: 1, bare: true, e: blk2.E(), repairs: []recvRepair{{r[0].Seed, r[0].Coded}, {r[1].Seed, r[1].Coded}}}, now)
+	if len(c.spare.b) != nSpare || &c.spare.b[nSpare-1][:1][0] != &top[:1][0] || len(c.spare.b[nSpare-1]) != len(lost2) {
+		t.Fatalf("spare after half-packet rebuild: len=%d, want %d with top buffer reused", len(c.spare.b), nSpare)
+	}
+	clear(c.spare.b[nSpare-1][:cap(c.spare.b[nSpare-1])])
+	readExact(c.peerStream(5), want2)
 }
